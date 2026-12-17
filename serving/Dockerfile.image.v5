@@ -1,0 +1,55 @@
+# southbyte-image Serving-Container v5 — fuer Ideogram 4.6 dev (2026-12-16).
+#
+# Ideogram46Pipeline steckt in keinem diffusers-Release, sondern nur im
+# Hauptzweig. Gepinnt ist 0477ce95f333 (15.12.2026, "[LoRA] Ideogram 4.6
+# training", #15560): der juengste Stand, im Quelltext geprueft, dass
+# Ideogram46Pipeline, Ideogram46ModularPipeline und Ideogram46Transformer2DModel
+# exportiert werden. Ein beweglicher Hauptzweig waere nicht reproduzierbar.
+#
+# transformers 5.27.1, weil die Modellkarte >= 5.18.0 verlangt (Text-Encoder
+# Qwen3-VL in der Fassung von 4.6); v4 und v4.1 bleiben auf 5.17.0 und damit
+# unangetastet, damit FLUX.3, Krea und ideogram-4 reproduzierbar bleiben. Die
+# Registry waehlt das Image je Modell.
+#
+# peft fuer die Magic-Prompt-LoRA (magic_prompt_lora/ im Modellrepo): sie haengt
+# sich an den Text-Encoder und schreibt den Prompt lokal in die strukturierte
+# Beschreibung um. Die gehosteten Wege (OpenRouter, Ideogram-API) und die
+# Hive-Pruefung von run_inference.py sind ausgeschlossen: diffusers ruft keinen
+# davon auf, und HF_HUB_OFFLINE haelt auch das Nachladen vom Hub zu.
+#
+# Bau (vom Repo-Wurzelverzeichnis, mit Commit-Stempel):
+#   docker build -f serving/Dockerfile.image.v5 \
+#     --build-arg SOUTHBYTE_COMMIT="$(git rev-parse --short HEAD)" \
+#     -t spark-southbyte-image:v5 .
+FROM nvcr.io/nvidia/pytorch:26.06-py3
+
+ENV HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN pip install --no-cache-dir \
+      "git+https://github.com/huggingface/diffusers@0477ce95f333da6b8e27c7f4df0a37ec615d310d" \
+      "transformers==5.27.1" \
+      "peft==0.22.0" \
+      accelerate safetensors sentencepiece protobuf pyyaml opencv-python-headless \
+      fastapi "uvicorn[standard]" pydantic
+
+# Beleg im Image: fehlt eines davon, soll der Bau scheitern und nicht der Lauf.
+RUN python -c "import diffusers, transformers, peft; \
+from diffusers import Ideogram46Pipeline, Ideogram46Transformer2DModel, ModularPipeline; \
+from transformers import Qwen3VLModel; \
+print('v5 ok: diffusers', diffusers.__version__, '| transformers', transformers.__version__, \
+'| peft', peft.__version__)"
+
+COPY serving/server_image.py serving/loaders.py /opt/southbyte-image/
+WORKDIR /opt/southbyte-image
+
+RUN python -c "import loaders; print('Loader:', list(loaders.LOADERS))"
+
+# Commit-Stempel zuletzt, damit ein neuer Commit die pip-Schichten nicht neu baut.
+ARG SOUTHBYTE_COMMIT=""
+ENV SOUTHBYTE_COMMIT=${SOUTHBYTE_COMMIT}
+LABEL de.southbyte.commit=${SOUTHBYTE_COMMIT}
+
+EXPOSE 8010
+CMD ["python", "server_image.py"]

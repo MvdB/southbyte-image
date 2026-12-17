@@ -136,6 +136,20 @@ models:
     image: "spark-southbyte-image:v4.1"
     notes: "Wie ideogram-4, aber ohne Prompt-Upsampling: das Modell bekommt den deutschen Prompt unveraendert statt seiner JSON-Beschreibung. NICHT der vorgesehene Betrieb (Karte: Upsampling fuer beste Ergebnisse) — nur als Ersatz, falls diffusers--qwen3-vl-8b-instruct-lm-head beim Lauf fehlt; Zahlen nicht mit der Upsampling-Zeile mischen. Lizenz wie ideogram-4."
 
+  # --- 2026-12-16 vorbereitet: Ideogram 4.6 dev ---
+  - name: Ideogram-4.6-dev
+    dir: ideogram-ai--Ideogram-4.6-dev
+    loader: ideogram46           # Ideogram46Pipeline + Magic-Prompt-LoRA auf dem eigenen Text-Encoder
+    components_dir: ideogram-ai--Ideogram-4.6-dev-prompt-enhancer   # Code des Umschreibschritts (block.py) + LM-Kopf
+    prompt_upsampler: true
+    steps: 12                    # Karte: einziges Sampler-Preset V4_6_TURBO_12
+    guidance: 1.0                # Karte: keine CFG, ein Transformer-Durchlauf je Schritt
+    size: "1024x1024"
+    galerie: true                # wie ideogram-4 (Nutzerentscheid 25.10.: Bilder mit Lizenzhinweis zeigen)
+    active: false                # erst nach dem ersten Lauf; laeuft ueber --models
+    image: "spark-southbyte-image:v5"
+    notes: "Ideogram 4.6 dev (BF16, 9,3B, ~38 GB mit Text-Encoder und LoRA), Nachfolger von ideogram-4: ein einziger Single-Stream-DiT mit 34 Schichten statt zweier Transformer, Text-Encoder Qwen3-VL-8B, 12 Schritte ohne CFG, bis 4K. Kein Rezept auf recipes.vllm.ai fuer ideogram-ai (16.12.2026). MAGIC PROMPT lokal ueber die LoRA im Modellrepo (magic_prompt_lora/, mit LM-Kopf, Prozessor und den drei Trainings-System-Prompts), wie die Karte es als Standard empfiehlt: zwei LLM-Aufrufe (Kurzbeschreibung, dann JSON-Beschreibung), Sampling der LoRA (Temperatur 0,7, top_p 0,8, top_k 20). Gehostete Wege (OpenRouter, Ideogram-API) und die Hive-Pruefung aus run_inference.py sind ausgeschlossen; diffusers ruft keinen davon auf. Umgeschriebener Prompt je Fall als revised_prompt. Braucht Image v5 (diffusers-Hauptzweig 0477ce95, transformers 5.27.1, peft 0.22.0). LIZENZ: Ideogram Non-Commercial Model Agreement (Stand 09.12.2026): frei fuer nicht-kommerzielle Zwecke, dazu zaehlt Test und Evaluation durch Unternehmen in einer nicht produktiven Umgebung; kommerziell nur unter 1 Mio. US-Dollar Jahresumsatz (inkl. verbundener Unternehmen) und ohne Modell-Dienst fuer Dritte. Ausgaben zur Bewerbung umsatzbringender Produkte und das Training kommerzieller Modelle sind keine nicht-kommerziellen Zwecke."
+
   - name: Ming-Image-0.1-Design
     dir: inclusionAI--Ming-Image-0.1-Design
     # Rezept vllm-omni recipes/inclusionAI/Ming-Image.md: Zwei-Stufen-Serving
