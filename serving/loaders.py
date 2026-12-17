@@ -13,6 +13,7 @@ Strategien
   flux2_singlefile  Flux2Pipeline + Single-File-NVFP4-Transformer  FLUX.2-klein/-dev
   flux3_modular     ModularPipeline + Prompt-Upsampler (lokal)   FLUX.3 [klein]
   ideogram4         Ideogram4Pipeline (NF4) + lokales Upsampling  ideogram-4
+  ideogram46        Ideogram46Pipeline + Magic-Prompt-LoRA (lokal)  Ideogram-4.6-dev
   hidream_o1        eigener Modellcode (HiDream-O1-Image)       HiDream-O1-Image-Dev
 
 `auto` und `diffusion` laufen im aktuellen Container (diffusers 0.38). `mage_flow`
@@ -22,7 +23,8 @@ Profil + den Loader-Namen braucht.
 
 `flux3_modular` braucht das v4-Image: FLUX.3 steckt nur im diffusers-Hauptzweig
 und nur als ModularPipeline. `ideogram4` braucht v4.1 (bitsandbytes fuer den
-NF4-Checkpoint, outlines fuer das Upsampling), `hidream_o1` das eigene Image
+NF4-Checkpoint, outlines fuer das Upsampling), `ideogram46` braucht v5 (diffusers-Hauptzweig
+mit Ideogram46Pipeline, transformers 5.27, peft), `hidream_o1` das eigene Image
 `hidream` (transformers 4.57.1 und der Modellcode von HiDream).
 """
 from __future__ import annotations
@@ -412,6 +414,117 @@ def _load_ideogram4(model_path: str, dtype: Any, opts: dict) -> Any:
     return _Ideogram4Adapter(pipe, upsampling)
 
 
+class _Ideogram46Adapter:
+    """diffusers-kompatible Hülle um Ideogram46Pipeline mit lokalem Magic Prompt.
+
+    Ideogram 4.6 liest am besten seine strukturierte JSON-Beschreibung. Die
+    Karte empfiehlt dafuer die Magic-Prompt-LoRA auf dem eigenen Text-Encoder
+    (Qwen3-VL-8B): zwei Aufrufe, Prompt -> Kurzbeschreibung -> JSON. Gehostete
+    Wege (OpenRouter, Ideogram-API) sind ausgeschlossen, die Testprompts
+    verlassen die Maschine nicht.
+
+    Der Text-Encoder ist EINE Kopie fuer beides: LoRA an zum Umschreiben, aus
+    zum Erzeugen — so verlangt es die Pipeline (sie bricht ab, wenn die LoRA
+    beim Kodieren noch an ist). Der umgeschriebene Prompt steht wie bei
+    ideogram-4 als revised_prompt in der Antwort, mit Dauer und Tokenzahl.
+
+    Ohne Upsampler bekommt das Modell den Prompt der Anfrage unverändert — das
+    ist nicht der vorgesehene Betrieb und gehoert so gekennzeichnet.
+    """
+
+    def __init__(self, pipe: Any, upsampler: Any, text_encoder: Any, tokenizer: Any):
+        self._pipe, self._upsampler = pipe, upsampler
+        self._text_encoder, self._tokenizer = text_encoder, tokenizer
+        self.prompt_upsampler_aktiv = upsampler is not None
+
+    def to(self, device: Any) -> _Ideogram46Adapter:
+        self._pipe = self._pipe.to(device)
+        if self._upsampler is not None:
+            self._upsampler.to(device)
+        return self
+
+    def __call__(self, prompt: str, width: int = 1024, height: int = 1024,
+                 num_inference_steps: int | None = None, guidance_scale: float | None = None,
+                 num_images_per_prompt: int = 1, generator: Any = None) -> SimpleNamespace:
+        ergebnis = SimpleNamespace()
+        if self._upsampler is not None:
+            _synchronisieren()
+            t0 = time.perf_counter()
+            self._text_encoder.enable_adapters()
+            try:
+                caption = self._upsampler(prompt=prompt, height=int(height), width=int(width),
+                                          generator=generator, output="prompt")
+            finally:
+                self._text_encoder.disable_adapters()
+            prompt = caption[0] if isinstance(caption, (list, tuple)) else caption
+            _synchronisieren()
+            ergebnis.revised_prompt = prompt
+            ergebnis.upsample_seconds = round(time.perf_counter() - t0, 2)
+            ergebnis.upsample_tokens = len(self._tokenizer(prompt).input_ids)
+        kw: dict[str, Any] = dict(prompt=prompt, width=int(width), height=int(height),
+                                  num_images_per_prompt=int(num_images_per_prompt or 1),
+                                  generator=generator)
+        # Die Vorgaben der Pipeline sind der Betriebspunkt der Karte (12 Schritte,
+        # keine CFG); nur setzen, wenn die Anfrage es ausdruecklich will.
+        if num_inference_steps:
+            kw["num_inference_steps"] = int(num_inference_steps)
+        if guidance_scale is not None:
+            kw["guidance_scale"] = float(guidance_scale)
+        ergebnis.images = self._pipe(**kw).images
+        return ergebnis
+
+
+def _load_ideogram46(model_path: str, dtype: Any, opts: dict) -> Any:
+    """Ideogram 4.6 dev (BF16) mit lokalem Magic Prompt.
+
+    LoRA, LM-Kopf, Prozessor und System-Prompts liegen im Modellrepo unter
+    magic_prompt_lora/. Der Code des Umschreibschritts (block.py) kommt aus
+    ideogram-ai/Ideogram-4.6-dev-prompt-enhancer; er wird lokal geladen
+    (trust_remote_code auf ein Verzeichnis im Modellspeicher, kein Hub-Zugriff).
+
+    opts:
+      COMPONENTS_DIR    Verzeichnis des Prompt-Enhancers
+                        (ideogram-ai--Ideogram-4.6-dev-prompt-enhancer); ein bloßer
+                        Name wird relativ zum Modellspeicher aufgelöst. Pflicht,
+                        solange der Upsampler an ist.
+      PROMPT_UPSAMPLER  0/false/aus = ohne Magic Prompt.
+    """
+    from diffusers import AutoModel, Ideogram46Pipeline, ModularPipeline  # type: ignore
+    from transformers import Qwen3VLModel, Qwen3VLProcessor  # type: ignore
+
+    lora_dir = Path(model_path) / "magic_prompt_lora"
+    text_encoder = Qwen3VLModel.from_pretrained(model_path, subfolder="text_encoder", dtype=dtype,
+                                                local_files_only=True)
+    processor = Qwen3VLProcessor.from_pretrained(str(lora_dir), local_files_only=True)
+    upsampler = None
+    if _ein(opts, "PROMPT_UPSAMPLER"):
+        comp = opts.get("COMPONENTS_DIR")
+        if not comp:
+            raise RuntimeError("Ideogram 4.6 mit Magic Prompt braucht COMPONENTS_DIR "
+                               "(ideogram-ai--Ideogram-4.6-dev-prompt-enhancer); ohne: PROMPT_UPSAMPLER=0")
+        enhancer_dir = _verzeichnis(model_path, comp)
+        if not enhancer_dir.is_dir():
+            raise RuntimeError(f"Prompt-Enhancer fehlt: {enhancer_dir} (kommt über den Collection-Sync)")
+        from peft.tuners.tuners_utils import cast_adapter_dtype  # type: ignore
+
+        # Die LoRA ist in float32 trainiert; load_adapter allein castet sie auf
+        # bf16. Deshalb wie in der diffusers-Doku: laden, Adapterschichten auf
+        # float32 stellen, Gewichte per hotswap erneut in float32 einlesen.
+        text_encoder.load_adapter(str(lora_dir), adapter_name="magic_prompt")
+        cast_adapter_dtype(text_encoder, "magic_prompt")
+        text_encoder.load_adapter(str(lora_dir), adapter_name="magic_prompt", hotswap=True)
+        text_encoder.disable_adapters()
+        kopf = AutoModel.from_pretrained(str(enhancer_dir), subfolder="prompt_enhancer_head",
+                                         trust_remote_code=True, local_files_only=True).to(dtype)
+        upsampler = ModularPipeline.from_pretrained(str(enhancer_dir), trust_remote_code=True)
+        upsampler.update_components(text_encoder=text_encoder, prompt_enhancer_head=kopf, processor=processor)
+    pipe = Ideogram46Pipeline.from_pretrained(model_path, text_encoder=text_encoder, torch_dtype=dtype,
+                                              local_files_only=True)
+    print(f"[load] Ideogram 4.6: Magic Prompt {'AN (lokal, ' + str(opts.get('COMPONENTS_DIR')) + ')' if upsampler else 'AUS'}",
+          flush=True)
+    return _Ideogram46Adapter(pipe, upsampler, text_encoder, processor.tokenizer)
+
+
 class _HiDreamO1Adapter:
     """diffusers-kompatible Hülle um generate_image() aus dem HiDream-O1-Code.
 
@@ -494,6 +607,7 @@ LOADERS: dict[str, Callable[[str, Any, dict], Any]] = {
     "flux2_bnb": _load_flux2_bnb,
     "flux3_modular": _load_flux3_modular,
     "ideogram4": _load_ideogram4,
+    "ideogram46": _load_ideogram46,
     "hidream_o1": _load_hidream_o1,
 }
 

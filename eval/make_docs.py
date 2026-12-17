@@ -85,6 +85,16 @@ _NICHT_KOMMERZIELL = {
          "um umsatzbringende Produkte oder Dienste darzustellen oder zu bewerben, und nicht zum Training "
          "konkurrierender Modelle dienen. Die hier gezeigten Bilder sind im Rahmen dieser Evaluation "
          "entstanden und dienen nur dem Vergleich der Modelle.")),
+    # Ideogram 4.6: dasselbe Agreement, Stand 09.12.2026, gleiche Definition der
+    # Non-Commercial Purposes; eigener Schluessel wegen der eigenen Lizenzdatei.
+    "ideogram-4-6-non-commercial": (
+        "Ideogram Non-Commercial Model Agreement (4.6)",
+        "https://huggingface.co/ideogram-ai/Ideogram-4.6-dev/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL",
+        ("Das Modell darf nur fuer nicht-kommerzielle Zwecke genutzt werden, von Unternehmen nur zum "
+         "Testen und Evaluieren in einer nicht-produktiven Umgebung. Ausgaben duerfen nicht erzeugt werden, "
+         "um umsatzbringende Produkte oder Dienste darzustellen oder zu bewerben, und nicht zum Training "
+         "von KI-Modellen fuer kommerzielle Zwecke dienen. Die hier gezeigten Bilder sind im Rahmen dieser "
+         "Evaluation entstanden und dienen nur dem Vergleich der Modelle.")),
 }
 
 # Lizenzen, die kommerzielle Nutzung nicht ausschliessen, sondern an Bedingungen
