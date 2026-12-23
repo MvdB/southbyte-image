@@ -13,7 +13,7 @@ Strategien
   flux2_singlefile  Flux2Pipeline + Single-File-NVFP4-Transformer  FLUX.2-klein/-dev
   flux3_modular     ModularPipeline + Prompt-Upsampler (lokal)   FLUX.3 [klein]
   ideogram4         Ideogram4Pipeline (NF4) + lokales Upsampling  ideogram-4
-  ideogram46        Ideogram46Pipeline + Magic-Prompt-LoRA (lokal)  Ideogram-4.6-dev
+  ideogram46        Ideogram46Pipeline + Magic-Prompt-LoRA (lokal)  Ideogram-4.6-dev, -nf4
   hidream_o1        eigener Modellcode (HiDream-O1-Image)       HiDream-O1-Image-Dev
 
 `auto` und `diffusion` laufen im aktuellen Container (diffusers 0.38). `mage_flow`
@@ -24,7 +24,7 @@ Profil + den Loader-Namen braucht.
 `flux3_modular` braucht das v4-Image: FLUX.3 steckt nur im diffusers-Hauptzweig
 und nur als ModularPipeline. `ideogram4` braucht v4.1 (bitsandbytes fuer den
 NF4-Checkpoint, outlines fuer das Upsampling), `ideogram46` braucht v5 (diffusers-Hauptzweig
-mit Ideogram46Pipeline, transformers 5.27, peft), `hidream_o1` das eigene Image
+mit Ideogram46Pipeline, transformers 5.27, peft; der nf4-Checkpoint v5.1 mit bitsandbytes), `hidream_o1` das eigene Image
 `hidream` (transformers 4.57.1 und der Modellcode von HiDream).
 """
 from __future__ import annotations
@@ -474,8 +474,70 @@ class _Ideogram46Adapter:
         return ergebnis
 
 
+def _ideogram46_nf4_transformer(model_path: str, dtype: Any) -> Any:
+    """Transformer aus dem nf4-Checkpoint, oder None beim BF16-Repo.
+
+    Die Gewichte liegen fertig quantisiert im bitsandbytes-Format, passen aber in
+    zwei Punkten nicht zu diffusers (die Karte nennt nf4 deshalb ohne
+    diffusers-Unterstuetzung). Beides gleicht eine Kopie in /tmp aus, der
+    Modellordner bleibt unangetastet:
+
+    1. Der config.json fehlt die quantization_config. Welche Schichten in bf16
+       bleiben, sagt nf4_keep_bf16.json.
+    2. Die Attention ist verschmolzen (`qkv`, `o`), diffusers erwartet to_q, to_k,
+       to_v und to_out.0. Das Zerlegen ist verlustfrei: nf4 packt zeilenweise
+       Bloecke von 64 Werten, eine Zeile hat 4608 = 72 x 64. Die Reihenfolge q, k, v
+       ist gegen die BF16-Gewichte geprueft (2026-12-22, Kosinus 1,00 je Teil).
+    """
+    quelle = Path(model_path) / "transformer"
+    behalten = quelle / "nf4_keep_bf16.json"
+    if not behalten.exists():
+        return None
+    import tempfile
+
+    from bitsandbytes.utils import pack_dict_to_tensor, unpack_tensor_to_dict  # type: ignore
+    from diffusers import Ideogram46Transformer2DModel  # type: ignore
+    from safetensors.torch import load_file, save_file
+
+    zustand = ".quant_state.bitsandbytes__nf4"
+    tensoren: dict[str, Any] = {}
+    for datei in sorted(quelle.glob("*.safetensors")):
+        tensoren.update(load_file(datei))
+    for k in [k for k in tensoren if k.endswith((".attention.qkv.weight", ".attention.o.weight"))]:
+        w, absmax, karte = tensoren.pop(k), tensoren.pop(k + ".absmax"), tensoren.pop(k + ".quant_map")
+        info = unpack_tensor_to_dict(tensoren.pop(k + zustand))
+        stamm = k.rsplit(".", 2)[0]
+        ziele = ("to_q", "to_k", "to_v") if k.endswith(".qkv.weight") else ("to_out.0",)
+        n, (zeilen, spalten) = len(ziele), info["shape"]
+        if zeilen % n or spalten % info["blocksize"]:
+            raise RuntimeError(f"{k}: {info} laesst sich nicht an Blockgrenzen zerlegen")
+        for i, ziel in enumerate(ziele):
+            neu = f"{stamm}.{ziel}.weight"
+            tensoren[neu] = w.reshape(n, -1)[i].reshape(-1, 1).clone()
+            tensoren[neu + ".absmax"] = absmax.reshape(n, -1)[i].clone()
+            tensoren[neu + ".quant_map"] = karte.clone()
+            tensoren[neu + zustand] = pack_dict_to_tensor({**info, "shape": (zeilen // n, spalten)})
+
+    config = json.loads((quelle / "config.json").read_text(encoding="utf-8"))
+    config["quantization_config"] = {
+        "quant_method": "bitsandbytes", "load_in_4bit": True, "load_in_8bit": False,
+        "bnb_4bit_quant_type": "nf4", "bnb_4bit_use_double_quant": False,
+        "bnb_4bit_compute_dtype": "bfloat16", "bnb_4bit_quant_storage": "uint8",
+        "llm_int8_skip_modules": json.loads(behalten.read_text(encoding="utf-8"))["bf16_linears"]}
+    with tempfile.TemporaryDirectory(prefix="ideogram46-nf4-") as kopie:
+        save_file(tensoren, f"{kopie}/diffusion_pytorch_model.safetensors", metadata={"format": "pt"})
+        tensoren.clear()
+        Path(kopie, "config.json").write_text(json.dumps(config), encoding="utf-8")
+        modell, info = Ideogram46Transformer2DModel.from_pretrained(
+            kopie, torch_dtype=dtype, local_files_only=True, output_loading_info=True)
+    if info["missing_keys"] or info["unexpected_keys"]:  # sonst rechnete es mit Zufallsgewichten
+        raise RuntimeError(f"nf4-Transformer unvollstaendig: fehlt {info['missing_keys'][:4]}, "
+                           f"uebrig {info['unexpected_keys'][:4]}")
+    return modell
+
+
 def _load_ideogram46(model_path: str, dtype: Any, opts: dict) -> Any:
-    """Ideogram 4.6 dev (BF16) mit lokalem Magic Prompt.
+    """Ideogram 4.6 dev (BF16 oder nf4) mit lokalem Magic Prompt.
 
     LoRA, LM-Kopf, Prozessor und System-Prompts liegen im Modellrepo unter
     magic_prompt_lora/. Der Code des Umschreibschritts (block.py) kommt aus
@@ -518,9 +580,11 @@ def _load_ideogram46(model_path: str, dtype: Any, opts: dict) -> Any:
                                          trust_remote_code=True, local_files_only=True).to(dtype)
         upsampler = ModularPipeline.from_pretrained(str(enhancer_dir), trust_remote_code=True)
         upsampler.update_components(text_encoder=text_encoder, prompt_enhancer_head=kopf, processor=processor)
-    pipe = Ideogram46Pipeline.from_pretrained(model_path, text_encoder=text_encoder, torch_dtype=dtype,
-                                              local_files_only=True)
-    print(f"[load] Ideogram 4.6: Magic Prompt {'AN (lokal, ' + str(opts.get('COMPONENTS_DIR')) + ')' if upsampler else 'AUS'}",
+    teile = {"text_encoder": text_encoder}
+    if (nf4 := _ideogram46_nf4_transformer(model_path, dtype)) is not None:
+        teile["transformer"] = nf4
+    pipe = Ideogram46Pipeline.from_pretrained(model_path, torch_dtype=dtype, local_files_only=True, **teile)
+    print(f"[load] Ideogram 4.6{' nf4' if nf4 is not None else ''}: Magic Prompt {'AN (lokal, ' + str(opts.get('COMPONENTS_DIR')) + ')' if upsampler else 'AUS'}",
           flush=True)
     return _Ideogram46Adapter(pipe, upsampler, text_encoder, processor.tokenizer)
 

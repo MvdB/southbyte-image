@@ -1,0 +1,38 @@
+# southbyte-image Serving-Container v5.1 — v5 plus bitsandbytes (2026-12-22).
+#
+# Fuer den nf4-Checkpoint von Ideogram 4.6 dev: Transformer und Text-Encoder liegen
+# dort fertig quantisiert im bitsandbytes-Format. Sonst ist nichts anders als in v5;
+# die Pruefung unten bricht den Bau ab, wenn pip torch, transformers, diffusers oder
+# peft anfasst. bitsandbytes in derselben Version wie v4.1.
+#
+# Bau (vom Repo-Wurzelverzeichnis, mit Commit-Stempel):
+#   docker build -f serving/Dockerfile.image.v5.1 \
+#     --build-arg SOUTHBYTE_COMMIT="$(git rev-parse --short HEAD)" \
+#     -t spark-southbyte-image:v5.1 .
+FROM spark-southbyte-image:v5
+
+# transformers laedt fuer Modelle, die gleich auf der GPU entstehen (bitsandbytes),
+# optionale Rechenkerne vom Hub nach (kernels-community/activation). Das Image ist
+# offline, der Start brach daran ab (2026-12-22); BF16 in v5 war nicht betroffen.
+ENV USE_HUB_KERNELS=NO
+
+RUN pip list --format=freeze 2>/dev/null | grep -iE '^(torch|torchvision|transformers|diffusers|peft|accelerate|numpy|safetensors)( @|==)' \
+      > /tmp/gebunden.txt \
+ && pip install --no-cache-dir -c /tmp/gebunden.txt "bitsandbytes==0.50.0" \
+ && pip list --format=freeze 2>/dev/null | grep -iE '^(torch|torchvision|transformers|diffusers|peft|accelerate|numpy|safetensors)( @|==)' \
+      | diff /tmp/gebunden.txt - \
+ && echo "v5.1: torch, transformers, diffusers und peft unveraendert"
+
+COPY serving/server_image.py serving/loaders.py /opt/southbyte-image/
+WORKDIR /opt/southbyte-image
+
+RUN python -c "import bitsandbytes, loaders; assert 'ideogram46' in loaders.LOADERS; \
+print('v5.1 ok: bitsandbytes', bitsandbytes.__version__)"
+
+# Commit-Stempel zuletzt, damit ein neuer Commit die pip-Schichten nicht neu baut.
+ARG SOUTHBYTE_COMMIT=""
+ENV SOUTHBYTE_COMMIT=${SOUTHBYTE_COMMIT}
+LABEL de.southbyte.commit=${SOUTHBYTE_COMMIT}
+
+EXPOSE 8010
+CMD ["python", "server_image.py"]
