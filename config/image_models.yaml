@@ -150,6 +150,19 @@ models:
     image: "spark-southbyte-image:v5"
     notes: "Ideogram 4.6 dev (BF16, 9,3B, ~38 GB mit Text-Encoder und LoRA), Nachfolger von ideogram-4: ein einziger Single-Stream-DiT mit 34 Schichten statt zweier Transformer, Text-Encoder Qwen3-VL-8B, 12 Schritte ohne CFG, bis 4K. Kein Rezept auf recipes.vllm.ai fuer ideogram-ai (16.12.2026). MAGIC PROMPT lokal ueber die LoRA im Modellrepo (magic_prompt_lora/, mit LM-Kopf, Prozessor und den drei Trainings-System-Prompts), wie die Karte es als Standard empfiehlt: zwei LLM-Aufrufe (Kurzbeschreibung, dann JSON-Beschreibung), Sampling der LoRA (Temperatur 0,7, top_p 0,8, top_k 20). Gehostete Wege (OpenRouter, Ideogram-API) und die Hive-Pruefung aus run_inference.py sind ausgeschlossen; diffusers ruft keinen davon auf. Umgeschriebener Prompt je Fall als revised_prompt. Braucht Image v5 (diffusers-Hauptzweig 0477ce95, transformers 5.27.1, peft 0.22.0). LIZENZ: Ideogram Non-Commercial Model Agreement (Stand 09.12.2026): frei fuer nicht-kommerzielle Zwecke, dazu zaehlt Test und Evaluation durch Unternehmen in einer nicht produktiven Umgebung; kommerziell nur unter 1 Mio. US-Dollar Jahresumsatz (inkl. verbundener Unternehmen) und ohne Modell-Dienst fuer Dritte. Ausgaben zur Bewerbung umsatzbringender Produkte und das Training kommerzieller Modelle sind keine nicht-kommerziellen Zwecke."
 
+  - name: Ideogram-4.6-dev-nf4
+    dir: ideogram-ai--Ideogram-4.6-dev-nf4
+    loader: ideogram46           # passt den nf4-Transformer beim Laden an diffusers an (serving/loaders.py)
+    components_dir: ideogram-ai--Ideogram-4.6-dev-prompt-enhancer
+    prompt_upsampler: true
+    steps: 12
+    guidance: 1.0
+    size: "1024x1024"
+    galerie: true                # wie Ideogram-4.6-dev
+    active: true
+    image: "spark-southbyte-image:v5.1"
+    notes: "GEMESSEN 23.12.2026 (Lauf 2026-12-23_0400): 22/22 Bilder, Prompt-Treue 0,982, Text-CER 0,017 (5 von 6 fehlerfrei), 68,8 s je Bild, davon 35,5 s Umschreiben. Gegen BF16 (0,973 / 0,000 / 113,7 s) kein belegter Qualitaetsunterschied; schneller ist nur das Umschreiben, das Bild selbst braucht in beiden Fassungen rund 33 s. Ein erster Lauf (2026-12-22_1949) lieferte 21 von 22 Bildern (0,952 / 0,000): img-017 brach mit HTTP 500 ab, die Ursache ist mangels Log offen, drei Wiederholungen gelangen. || Ideogram 4.6 dev in nf4 (bitsandbytes, 9,3B, 14 GB statt 38 GB mit Text-Encoder und LoRA), sonst Weg und Einstellungen wie Ideogram-4.6-dev. Die Karte nennt fuer nf4 keine diffusers-Unterstuetzung: Dem Transformer fehlt die quantization_config, und die Attention ist verschmolzen (qkv). Der Lader gleicht beides beim Start aus, verlustfrei und gegen die BF16-Gewichte geprueft; adaln_modulation der 34 Schichten bleibt laut nf4_keep_bf16.json in bf16. Braucht Image v5.1 (v5 plus bitsandbytes 0.50.0). LIZENZ wie Ideogram-4.6-dev: Ideogram Non-Commercial Model Agreement."
+
   - name: Ming-Image-0.1-Design
     dir: inclusionAI--Ming-Image-0.1-Design
     # Rezept vllm-omni recipes/inclusionAI/Ming-Image.md: Zwei-Stufen-Serving
@@ -170,6 +183,23 @@ models:
     size: "1024x1024"
     active: true
     notes: "Ming-Image 0.1 Design (inclusionAI), ~50 GB. Nach dem Rezept ueber vLLM-Omni (Image v0.32.0rc1, arm64), einzige Abweichung: beide Stufen auf einer GPU (Rezept: zwei). Schritte 12, guidance 1,0, Seed fest je Fall nicht gesetzt (wie die Kohorte). Das Rezept erwaehnt einen Prompt-Refiner, nennt aber keinen veroeffentlichten — gemessen ohne. LIZENZ: MIT."
+
+  # --- 2026-12-22: Ming-Image 0.2 (gleicher Aufbau wie 0.1, neue Gewichte) ---
+  - name: Ming-Image-0.2-Design
+    dir: inclusionAI--Ming-Image-0.2-Design
+    # Alle config.json der Teilmodelle sind bytegleich mit 0.1 (geprueft 22.12.2026),
+    # deshalb derselbe Weg: Image, Deploy-Config und ausgeblendete Wurzel-config.json.
+    backend: omni
+    api: chat
+    image: "vllm/vllm-omni:v0.30.0"
+    omni_args: ["--deploy-config", "/southbyte-omni/ming_image_einzel.yaml"]
+    ausblenden: ["config.json"]
+    steps: 12                    # Modellkarte
+    guidance: 1.0                # Modellkarte; bei 1,0 keine CFG
+    negative_prompt: false
+    size: "1024x1024"            # Karte: Standard 2048x2048, 1024 fuer schnellere Quadrate; 1024 wie die Kohorte
+    active: true
+    notes: "GEMESSEN 22.12.2026 (Lauf 2026-12-22_1934): 22/22 Bilder, Prompt-Treue 0,955, Text-CER 0,000, 11,6 s je Bild. Gegen 0.1 (0,973 / 0,000 / 11,6 s) kein belegter Unterschied, die Rauschschwelle der Treue liegt bei 0,055. || Ming-Image 0.2 Design (inclusionAI), ~50 GB BF16, DiT 6B, Nachfolger von 0.1 mit gleichem Aufbau. Rezept vllm-omni recipes/inclusionAI/Ming-Image.md (nennt 0.2 nicht ausdruecklich), beide Stufen auf einer GPU wie bei 0.1. Die Karte empfiehlt einen strukturierten Prompt ueber einen Prompt-Enhancer (Ling-3.0-flash-VL oder qwen3.8-27B); gemessen ohne, wie 0.1. LIZENZ: MIT."
 
   - name: HiDream-O1-Image-Dev
     dir: HiDream-ai--HiDream-O1-Image-Dev-2604
