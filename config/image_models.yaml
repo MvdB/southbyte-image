@@ -223,6 +223,7 @@ models:
   # --- brauchen v2-Image ---
   - name: Mage-Flow
     dir: M-vdBerg--Mage-Flow
+    karte: false                 # privater Spiegel, der Link fuehrte ins Leere
     loader: mage_flow            # from mage_flow import MageFlowPipeline
     steps: 20
     guidance: 3.5
