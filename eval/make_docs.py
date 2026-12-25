@@ -244,11 +244,14 @@ def _load_seitenhinweise() -> dict[str, str]:
             if isinstance(m, dict) and m.get("seitenhinweis")}
 
 
-def _load_ohne_galerie() -> set[str]:
-    """Modelle mit `galerie: false` in image_models.yaml: Messwerte ja, Bilder nein.
+def _load_ohne(schalter: str) -> set[str]:
+    """Modelle, bei denen `schalter` in image_models.yaml auf false steht.
 
-    Fuer Lizenzen, die bestimmte Verwendungen der Ausgaben verbieten (ideogram-4).
-    Die Bilder werden dann weder gezeigt noch nach docs/ kopiert.
+    galerie: false  Messwerte ja, Bilder nein. Fuer Lizenzen, die bestimmte Verwendungen der
+                    Ausgaben verbieten (ideogram-4). Die Bilder werden dann weder gezeigt noch
+                    nach docs/ kopiert.
+    karte: false    kein Link auf die Modellkarte. Fuer private Spiegel, deren Link fuer
+                    Besucher ins Leere fuehrt.
     """
     out: set[str] = set()
     try:
@@ -261,7 +264,7 @@ def _load_ohne_galerie() -> set[str]:
         if g:
             name = g.group(1).strip()
             continue
-        if name and re.match(r'\s+galerie:\s*(false|nein|aus)\b', ln, re.I):
+        if name and re.match(rf'\s+{schalter}:\s*(false|nein|aus)\b', ln, re.I):
             out.add(name)
     return out
 
@@ -331,7 +334,8 @@ def build_html(runs: list[dict], docs: Path) -> str:
     if img_root.exists():
         shutil.rmtree(img_root)
 
-    dirs = _load_dirs()
+    ohne_karte = _load_ohne("karte")
+    dirs = {name: d for name, d in _load_dirs().items() if name not in ohne_karte}
 
     def _mlabel(mdl: str) -> str:
         d = dirs.get(mdl)
@@ -340,7 +344,7 @@ def build_html(runs: list[dict], docs: Path) -> str:
 
     # Galerie-Header: Modelle als Spalten, Name → Model-Card verlinkt
     head = "".join(f"<th>{_mlabel(r['summary']['model'])}</th>" for r in runs)
-    ohne_galerie = _load_ohne_galerie()
+    ohne_galerie = _load_ohne("galerie")
     lizenz_hinweis = _lizenz_hinweis([r["summary"]["model"] for r in runs], ohne_galerie)
     abw = _load_seitenhinweise()
     gezeigt = [r["summary"]["model"] for r in runs if r["summary"]["model"] in abw]
@@ -502,8 +506,9 @@ def build_html(runs: list[dict], docs: Path) -> str:
 {lizenz_hinweis}
 <h2>Galerie</h2>
 <div class="scroll"><table class="galerie" style="--n:{len(runs)}"><tr><th>Fall</th>{head}</tr>{"".join(gallery)}</table></div>
-<footer><span class="wm">SOUTH<span class="dot">.</span>BYTE</span> — Michael van den Berg ·
-<a href="https://southbyte.de">southbyte.de</a></footer>
+<footer><span class="wm">SOUTH<span class="dot">.</span>BYTE</span> ·
+<a href="https://southbyte.de">southbyte.de</a> ·
+<a href="https://southbyte.de/impressum.html">Impressum</a></footer>
 </div>{SORT_SCRIPT}</body></html>
 """
 

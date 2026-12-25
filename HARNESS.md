@@ -180,7 +180,7 @@ Breite fuer die Bildkennzeichnung). Quelle:
 Die Icons stuetzen Artikel 50(4) KI-Verordnung (Deepfakes und KI-Texte zu
 Themen oeffentlichen Interesses). Unsere Testbilder sind weder das eine noch
 das andere — die Kennzeichnung ist hier **freiwillig**; die rechtliche
-Bewertung liegt bei Michael, nicht im Harness.
+Bewertung liegt beim Betreiber, nicht im Harness.
 
 **Noch offen:** `southbyte-tts` veroeffentlicht KI-erzeugte Audiodateien. Ein
 Bild-Icon laesst sich dort nicht einbrennen; wenn das gekennzeichnet werden
